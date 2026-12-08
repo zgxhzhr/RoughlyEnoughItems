@@ -55,7 +55,7 @@ public final class RecipeDisplayExporter {
     private RecipeDisplayExporter() {}
     
     public static void exportRecipeDisplay(Rectangle rectangle, DisplaySpec display, List<Widget> widgets, boolean toast) {
-        exportRecipe(rectangle, display, widgets);
+        exportRecipe(rectangle, display, widgets, false);
         if (toast) {
             ExportRecipeIdentifierToast.addToast(I18n.get("msg.rei.exported_recipe"), I18n.get("msg.rei.exported_recipe.desc"));
         }
@@ -79,7 +79,7 @@ public final class RecipeDisplayExporter {
         }
     }
     
-    private static void exportRecipe(Rectangle rectangle, DisplaySpec display, List<Widget> widgets) {
+    private static void exportRecipe(Rectangle rectangle, DisplaySpec display, List<Widget> widgets, boolean skipEntries) {
         Minecraft client = Minecraft.getInstance();
         Window window = client.getWindow();
         RenderTarget renderTarget = new TextureTarget(window.getWidth(), window.getHeight(), true, false);
@@ -94,8 +94,15 @@ public final class RecipeDisplayExporter {
         RenderSystem.applyModelViewMatrix();
         Lighting.setupFor3DItems();
         GuiGraphics graphics = new GuiGraphics(client, client.renderBuffers().bufferSource());
-        for (Widget widget : widgets) {
-            widget.render(graphics, -1, -1, 0);
+        // Modified by MeowArchive: route through the export support so the entry
+        // widgets know whether to draw items and whether to collect slot bounds.
+        me.shedaniel.rei.impl.client.export.RecipeExportSupport.beginExportFrame(skipEntries, true);
+        try {
+            for (Widget widget : widgets) {
+                widget.render(graphics, -1, -1, 0);
+            }
+        } finally {
+            me.shedaniel.rei.impl.client.export.RecipeExportSupport.endExportFrame();
         }
         
         NativeImage nativeImage = new NativeImage(renderTarget.width, renderTarget.height, false);
@@ -129,4 +136,84 @@ public final class RecipeDisplayExporter {
         poseStack.popMatrix();
         RenderSystem.applyModelViewMatrix();
     }
+
+    /** 一块配方图 + 该图内各槽位的像素矩形（相对图像左上角）。 */
+    public record RenderedRecipe(int width, int height, NativeImage image,
+                                 java.util.List<me.shedaniel.rei.impl.client.export.RecipeExportSupport.SlotBounds> slots) {
+    }
+
+    /**
+     * Modified by MeowArchive: render one display offscreen and return the image
+     * instead of writing it to disk, so the exporter mod can consume it directly.
+     *
+     * @param skipEntries true 时只画底板与边框，物品与数量角标不绘制（"干净底图"）
+     */
+    public static RenderedRecipe renderToImage(Rectangle rectangle, List<Widget> widgets,
+                                               boolean skipEntries) {
+        Minecraft client = Minecraft.getInstance();
+        Window window = client.getWindow();
+        int scale = (int) window.getGuiScale();
+        RenderTarget renderTarget = new TextureTarget(window.getWidth(), window.getHeight(), true, false);
+        renderTarget.bindWrite(true);
+        RenderSystem.clear(256, Minecraft.ON_OSX);
+        Matrix4f ortho = new Matrix4f().setOrtho(0.0F,
+                (float) ((double) window.getWidth() / window.getGuiScale()),
+                (float) ((double) window.getHeight() / window.getGuiScale()),
+                0.0F, 1000.0F, 3000.0F);
+        RenderSystem.setProjectionMatrix(ortho, VertexSorting.ORTHOGRAPHIC_Z);
+        Matrix4fStack poseStack = RenderSystem.getModelViewStack();
+        poseStack.pushMatrix();
+        poseStack.identity();
+        poseStack.translate(0.0F, 0.0F, -2000.0F);
+        RenderSystem.applyModelViewMatrix();
+        Lighting.setupFor3DItems();
+        GuiGraphics graphics = new GuiGraphics(client, client.renderBuffers().bufferSource());
+
+        me.shedaniel.rei.impl.client.export.RecipeExportSupport.beginExportFrame(skipEntries, true);
+        try {
+            for (Widget widget : widgets) {
+                widget.render(graphics, -1, -1, 0);
+            }
+        } finally {
+            me.shedaniel.rei.impl.client.export.RecipeExportSupport.endExportFrame();
+        }
+        java.util.List<me.shedaniel.rei.impl.client.export.RecipeExportSupport.SlotBounds> rawSlots =
+                me.shedaniel.rei.impl.client.export.RecipeExportSupport.collectedSlots();
+
+        NativeImage downloaded = new NativeImage(renderTarget.width, renderTarget.height, false);
+        RenderSystem.bindTexture(renderTarget.getColorTextureId());
+        downloaded.downloadTexture(0, false);
+        downloaded.flipY();
+
+        int outWidth = (int) (rectangle.width * scale);
+        int outHeight = (int) (rectangle.height * scale);
+        NativeImage cropped = new NativeImage(outWidth, outHeight, false);
+        int baseX = (int) (rectangle.x * scale);
+        int baseY = (int) (rectangle.y * scale);
+        for (int y = 0; y < outHeight; ++y) {
+            for (int x = 0; x < outWidth; ++x) {
+                cropped.setPixelRGBA(x, y, downloaded.getPixelRGBA(x + baseX, y + baseY));
+            }
+        }
+
+        // 槽位换算成相对图像的像素坐标，与图像同源
+        java.util.List<me.shedaniel.rei.impl.client.export.RecipeExportSupport.SlotBounds> slots =
+                new java.util.ArrayList<>(rawSlots.size());
+        for (var slot : rawSlots) {
+            int sx = (slot.x() - rectangle.x) * scale;
+            int sy = (slot.y() - rectangle.y) * scale;
+            if (sx >= 0 && sy >= 0 && sx < outWidth && sy < outHeight) {
+                slots.add(new me.shedaniel.rei.impl.client.export.RecipeExportSupport.SlotBounds(
+                        slot.index(), sx, sy, slot.width() * scale, slot.height() * scale));
+            }
+        }
+
+        renderTarget.destroyBuffers();
+        Minecraft.getInstance().levelRenderer.graphicsChanged();
+        Minecraft.getInstance().getMainRenderTarget().bindWrite(true);
+        poseStack.popMatrix();
+        RenderSystem.applyModelViewMatrix();
+        return new RenderedRecipe(outWidth, outHeight, cropped, slots);
+    }
 }
+

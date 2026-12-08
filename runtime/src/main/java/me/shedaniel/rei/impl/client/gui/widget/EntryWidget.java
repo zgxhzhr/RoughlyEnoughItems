@@ -391,7 +391,13 @@ public class EntryWidget extends Slot implements DraggableStackProviderWidget {
     
     @Override
     public void render(GuiGraphics graphics, int mouseX, int mouseY, float delta) {
+        // Modified by MeowArchive: recipe export draws the clean background only,
+        // so the entry (item + count badge) is skipped while the slot plate stays.
+        me.shedaniel.rei.impl.client.export.RecipeExportSupport.recordSlot(getBounds());
         drawBackground(graphics, mouseX, mouseY, delta);
+        if (me.shedaniel.rei.impl.client.export.RecipeExportSupport.isSkippingEntries()) {
+            return;
+        }
         drawCurrentEntry(graphics, mouseX, mouseY, delta);
         
         boolean highlighted = containsMouse(mouseX, mouseY);

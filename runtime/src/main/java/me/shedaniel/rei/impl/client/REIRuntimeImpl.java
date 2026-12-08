@@ -280,9 +280,12 @@ public class REIRuntimeImpl implements REIRuntime {
             return EventResult.pass();
         });
         ClientTickEvent.CLIENT_POST.register(minecraft -> {
+            // Modified by MeowArchive: file-triggered recipe dump for the exporter
+            me.shedaniel.rei.impl.client.export.RecipeBatchExporter.tickTrigger(minecraft);
             if (isOverlayVisible() && REIRuntime.getInstance().getOverlay().isPresent()) {
                 ScreenOverlayImpl.getInstance().tick();
             }
         });
     }
 }
+
